@@ -10,7 +10,7 @@ variable "instance_type" {
 
 variable "key_name" {
   type    = string
-  default = "eks-project-key"
+  default = "my-jenkins-key"
 }
 
 variable "my_ip" {
