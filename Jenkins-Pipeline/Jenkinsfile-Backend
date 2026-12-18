@@ -1,110 +1,83 @@
 pipeline {
     agent any
-    parameters {
-        booleanParam(name: 'RUN_DEPCHECK', defaultValue: false, description: 'Run OWASP Dependency-Check (needs the NVD database already downloaded)')
-    }
     tools {
         jdk 'jdk'
         nodejs 'nodejs'
     }
     environment {
         SCANNER_HOME       = tool 'sonar-scanner'
-        AWS_DEFAULT_REGION = 'ap-south-1'
         AWS_ACCOUNT_ID     = credentials('ACCOUNT_ID')
-        ECR_REPO           = credentials('ECR_REPO2')
-        REGISTRY           = "${AWS_ACCOUNT_ID}.dkr.ecr.ap-south-1.amazonaws.com"
-        GIT_REPO           = 'End-to-End-Kubernetes-Three-Tier-DevSecOps-MERN-Stack-Project'
-        GIT_USER_NAME      = 'ishikasharma05'
-        APP_DIR            = 'Application-Code/backend'
-        MANIFEST_DIR       = 'Kubernetes-Manifests/Backend'
-        SONAR_PROJECT      = 'three-tier-backend'
+        AWS_ECR_REPO_NAME  = credentials('ECR_REPO2')
+        AWS_DEFAULT_REGION = 'ap-south-1'
+        REPOSITORY_URI     = "${AWS_ACCOUNT_ID}.dkr.ecr.${AWS_DEFAULT_REGION}.amazonaws.com/"
     }
     stages {
-        stage('Cleaning Workspace') {
-            steps { deleteDir() }
+        stage('Cleanup Workspace') {
+            steps { cleanWs() }
         }
         stage('Checkout from Git') {
             steps {
-                git branch: 'main', credentialsId: 'github',
-                    url: "https://github.com/${GIT_USER_NAME}/${GIT_REPO}.git"
+                git branch: 'main', credentialsId: 'GITHUB-APP',
+                    url: 'https://github.com/ishikasharma05/End-to-End-Kubernetes-Three-Tier-DevSecOps-MERN-Stack-Project.git'
             }
         }
         stage('SonarQube Analysis') {
             steps {
-                dir("${APP_DIR}") {
+                dir('Application-Code/backend') {
                     withSonarQubeEnv('sonar-server') {
                         sh '''$SCANNER_HOME/bin/sonar-scanner \
-                          -Dsonar.projectName=$SONAR_PROJECT \
-                          -Dsonar.projectKey=$SONAR_PROJECT \
-                          -Dsonar.sources=. \
-                          -Dsonar.exclusions=node_modules/**'''
+                          -Dsonar.projectName=backend \
+                          -Dsonar.projectKey=backend'''
                     }
                 }
             }
         }
-        stage('Quality Gate') {
+        stage('Quality Check') {
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
                     waitForQualityGate abortPipeline: false, credentialsId: 'sonar-token'
                 }
             }
         }
-        stage('Install Dependencies') {
-            steps {
-                dir("${APP_DIR}") { sh 'npm install' }
-            }
-        }
-        stage('OWASP Dependency-Check') {
-            when { expression { params.RUN_DEPCHECK } }
-            steps {
-                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
-                    timeout(time: 40, unit: 'MINUTES') {
-                        withCredentials([string(credentialsId: 'nvd-api-key', variable: 'NVD_KEY')]) {
-                            dependencyCheck additionalArguments: '--scan ./' + env.APP_DIR + ' --disableYarnAudit --disableNodeAudit --nvdApiKey ' + NVD_KEY, odcInstallation: 'DP-Check'
-                        }
-                        dependencyCheckPublisher pattern: '**/dependency-check-report.xml'
-                    }
-                }
-            }
-        }
         stage('Trivy File Scan') {
             steps {
-                sh 'trivy fs --exit-code 0 --severity HIGH,CRITICAL ${APP_DIR} > trivyfs.txt || true'
-                sh 'tail -n 20 trivyfs.txt'
+                dir('Application-Code/backend') {
+                    sh 'trivy fs . > trivyfs.txt'
+                }
             }
         }
         stage('Docker Image Build') {
             steps {
-                dir("${APP_DIR}") {
-                    sh 'docker build -t $REGISTRY/$ECR_REPO:$BUILD_NUMBER .'
+                dir('Application-Code/backend') {
+                    sh 'docker system prune -f'
+                    sh 'docker build -t ${AWS_ECR_REPO_NAME} .'
                 }
             }
         }
-        stage('Push to ECR') {
+        stage('ECR Image Pushing') {
             steps {
-                sh 'aws ecr get-login-password --region $AWS_DEFAULT_REGION | docker login --username AWS --password-stdin $REGISTRY'
-                sh 'docker push $REGISTRY/$ECR_REPO:$BUILD_NUMBER'
+                sh 'aws ecr get-login-password --region ${AWS_DEFAULT_REGION} | docker login --username AWS --password-stdin ${REPOSITORY_URI}'
+                sh 'docker tag ${AWS_ECR_REPO_NAME} ${REPOSITORY_URI}${AWS_ECR_REPO_NAME}:${BUILD_NUMBER}'
+                sh 'docker push ${REPOSITORY_URI}${AWS_ECR_REPO_NAME}:${BUILD_NUMBER}'
             }
         }
         stage('Trivy Image Scan') {
             steps {
-                sh 'trivy image --exit-code 0 --severity HIGH,CRITICAL $REGISTRY/$ECR_REPO:$BUILD_NUMBER > trivyimage.txt || true'
-                sh 'tail -n 20 trivyimage.txt'
+                sh 'trivy image ${REPOSITORY_URI}${AWS_ECR_REPO_NAME}:${BUILD_NUMBER} > trivyimage.txt'
             }
         }
-        stage('Update Deployment File') {
-            when { expression { fileExists("${MANIFEST_DIR}/deployment.yaml") } }
+        stage('Update Deployment file') {
+            environment { GIT_REPO_NAME = "End-to-End-Kubernetes-Three-Tier-DevSecOps-MERN-Stack-Project" }
             steps {
-                dir("${MANIFEST_DIR}") {
-                    withCredentials([usernamePassword(credentialsId: 'github', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                dir('Kubernetes-Manifests/Backend') {
+                    withCredentials([string(credentialsId: 'github', variable: 'GITHUB_TOKEN')]) {
                         sh '''
-                          git config user.email "ishikasharma05@users.noreply.github.com"
-                          git config user.name "ishikasharma05"
-                          sed -i "s#image: .*#image: $REGISTRY/$ECR_REPO:$BUILD_NUMBER#" deployment.yaml
-                          git add deployment.yaml
-                          git commit -m "Update backend image to build $BUILD_NUMBER" || echo "nothing to commit"
-                          git pull --rebase --autostash https://$GH_USER:$GH_TOKEN@github.com/$GIT_USER_NAME/$GIT_REPO.git main
-                          git push https://$GH_USER:$GH_TOKEN@github.com/$GIT_USER_NAME/$GIT_REPO.git HEAD:main
+                            git config user.email "ishika.sharma.connect@gmail.com"
+                            git config user.name "ishikasharma05"
+                            sed -i "s#image:.*#image: ${REPOSITORY_URI}${AWS_ECR_REPO_NAME}:${BUILD_NUMBER}#" deployment.yaml
+                            git add deployment.yaml
+                            git commit -m "Update backend image to build ${BUILD_NUMBER}"
+                            git push https://${GITHUB_TOKEN}@github.com/ishikasharma05/${GIT_REPO_NAME} HEAD:main
                         '''
                     }
                 }

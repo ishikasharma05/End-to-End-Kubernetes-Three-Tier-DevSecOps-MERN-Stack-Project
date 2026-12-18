@@ -1,5 +1,8 @@
 pipeline {
     agent any
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '10'))
+    }
     parameters {
         booleanParam(name: 'RUN_DEPCHECK', defaultValue: false, description: 'Run OWASP Dependency-Check (needs the NVD database already downloaded)')
     }
@@ -25,7 +28,7 @@ pipeline {
         }
         stage('Checkout from Git') {
             steps {
-                git branch: 'main', credentialsId: 'github',
+                git branch: 'main', credentialsId: 'GITHUB-APP',
                     url: "https://github.com/${GIT_USER_NAME}/${GIT_REPO}.git"
             }
         }
@@ -96,7 +99,7 @@ pipeline {
             when { expression { fileExists("${MANIFEST_DIR}/deployment.yaml") } }
             steps {
                 dir("${MANIFEST_DIR}") {
-                    withCredentials([usernamePassword(credentialsId: 'github', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
+                    withCredentials([usernamePassword(credentialsId: 'GITHUB-APP', usernameVariable: 'GH_USER', passwordVariable: 'GH_TOKEN')]) {
                         sh '''
                           git config user.email "ishikasharma05@users.noreply.github.com"
                           git config user.name "ishikasharma05"
@@ -109,6 +112,13 @@ pipeline {
                     }
                 }
             }
+        }
+    }
+    post {
+        always {
+            archiveArtifacts artifacts: 'trivy*.txt', allowEmptyArchive: true
+            sh 'docker rmi $REGISTRY/$ECR_REPO:$BUILD_NUMBER || true'
+            sh 'docker image prune -f || true'
         }
     }
 }
