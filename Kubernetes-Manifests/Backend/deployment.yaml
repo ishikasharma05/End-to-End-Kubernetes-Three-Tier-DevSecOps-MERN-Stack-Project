@@ -15,7 +15,7 @@ spec:
     spec:
       containers:
         - name: backend
-          image: 657237243491.dkr.ecr.ap-south-1.amazonaws.com/backend:10
+          image: 657237243491.dkr.ecr.ap-south-1.amazonaws.com/backend:11
           imagePullPolicy: Always
           ports:
             - containerPort: 3500
