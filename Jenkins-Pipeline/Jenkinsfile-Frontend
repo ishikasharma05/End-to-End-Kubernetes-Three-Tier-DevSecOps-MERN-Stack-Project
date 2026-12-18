@@ -20,7 +20,7 @@ pipeline {
         GIT_USER_NAME      = 'ishikasharma05'
         APP_DIR            = 'Application-Code/frontend'
         MANIFEST_DIR       = 'Kubernetes-Manifests/Frontend'
-        SONAR_PROJECT      = 'three-tier-frontend'
+        SONAR_PROJECT      = 'frontend'
     }
     stages {
         stage('Cleaning Workspace') {
